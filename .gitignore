@@ -1,0 +1,23 @@
+# Python and native builds
+__pycache__/
+*.py[codz]
+*.so
+.venv/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+target/
+
+# Local configuration
+.env
+.envrc
+.vscode/
+.idea/
+.claude/
+CLAUDE.local.md
+
+# macOS metadata
+.DS_Store

@@ -1,0 +1,29 @@
+[project]
+name = "packsim-crystal"
+version = "0.0.1"
+description = "Fast and open crystal alignment"
+authors = [
+    { name = "Luka Mucko" },
+    { name = "Alston Lo" },
+    { name = "Austin H. Cheng" },
+]
+readme = "README.md"
+license = "MIT"
+urls = { Homepage = "https://github.com/the-matter-lab/packsim", Repository = "https://github.com/the-matter-lab/packsim" }
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+    "gemmi>=0.7",
+]
+
+[build-system]
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "src/packsim/rust/Cargo.toml"
+python-source = "src"
+module-name = "packsim._native"
+exclude = [
+    { path = "src/packsim/rust/**", format = "wheel" },
+]

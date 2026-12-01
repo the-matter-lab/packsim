@@ -1,0 +1,2 @@
+# Treat uv.lock as generated, omit it from diffs, and forbid line-by-line merges.
+uv.lock merge=binary linguist-language=TOML linguist-generated=true -diff

@@ -1,0 +1,26 @@
+[package]
+name = "packsim-core"
+version = "0.0.1"
+edition = "2024"
+description = "Capped shell-overlay crystal similarity kernel"
+license = "MIT"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+profile = []
+
+[dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+nalgebra = "0.35.0"
+numpy = "0.29.0"
+pyo3 = "0.29.0"
+rayon = "1.11.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = false

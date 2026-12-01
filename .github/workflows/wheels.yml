@@ -1,0 +1,196 @@
+name: Build wheels
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SMOKE_TEST: >-
+    import numpy as np, packsim;
+    a = packsim.Structure.from_arrays(
+      (10.0, 10.0, 10.0), (90.0, 90.0, 90.0),
+      [(0.1, 0.2, 0.3), (0.25, 0.2, 0.3)], ["C", "C"],
+      periodic_bonds=[(0, 1)], identifier="A",
+    );
+    r = packsim.compare(a, a);
+    ov = r.overlay();
+    br = packsim.compare_batch([a, a], [(0, 1)], workers=-1);
+    assert r.ok and r.rmsd == 0.0 and r.nmatched() == 15 and len(ov.pairs) == 15 and br[0].ok;
+    print("OK", packsim.__version__, "numpy", np.__version__)
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -i python3.12 python3.13 python3.14
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          manylinux: 2_28
+
+      - name: Smoke-test wheels
+        if: matrix.target == 'x86_64'
+        uses: astral-sh/setup-uv@v7
+
+      - name: Run smoke tests (Python 3.12–3.14, including NumPy 1.26)
+        if: matrix.target == 'x86_64'
+        run: |
+          uv run --no-project --python 3.12 --isolated --with dist/*cp312*.whl --with "numpy==1.26.4" python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.12 --isolated --with dist/*cp312*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.13 --isolated --with dist/*cp313*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.14 --isolated --with dist/*cp314*.whl python -c "$SMOKE_TEST"
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist/*.whl
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        id: py312
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-python@v6
+        id: py313
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-python@v6
+        id: py314
+        with:
+          python-version: "3.14"
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: aarch64
+          args: >-
+            --release --out dist
+            -i ${{ steps.py312.outputs.python-path }}
+            ${{ steps.py313.outputs.python-path }}
+            ${{ steps.py314.outputs.python-path }}
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Run smoke tests
+        run: |
+          uv run --no-project --python 3.12 --isolated --with dist/*cp312*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.13 --isolated --with dist/*cp313*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.14 --isolated --with dist/*cp314*.whl python -c "$SMOKE_TEST"
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-macos-aarch64
+          path: dist/*.whl
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        id: py312
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/setup-python@v6
+        id: py313
+        with:
+          python-version: "3.13"
+          architecture: x64
+      - uses: actions/setup-python@v6
+        id: py314
+        with:
+          python-version: "3.14"
+          architecture: x64
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: >-
+            --release --out dist
+            -i ${{ steps.py312.outputs.python-path }}
+            ${{ steps.py313.outputs.python-path }}
+            ${{ steps.py314.outputs.python-path }}
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Run smoke tests
+        shell: bash
+        run: |
+          uv run --no-project --python 3.12 --isolated --with dist/*cp312*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.13 --isolated --with dist/*cp313*.whl python -c "$SMOKE_TEST"
+          uv run --no-project --python 3.14 --isolated --with dist/*cp314*.whl python -c "$SMOKE_TEST"
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-windows-x64
+          path: dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Smoke-test sdist build
+        run: |
+          uv run --no-project --python 3.13 --isolated --with dist/*.tar.gz python -c "$SMOKE_TEST"
+
+      - name: Upload sdist
+        uses: actions/upload-artifact@v6
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  publish:
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows, sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/packsim-crystal
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
