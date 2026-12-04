@@ -19,16 +19,19 @@ from packsim.utils import ReadOnlyArrays, locked, resolve_workers
 class Settings:
     """Configure the packing score and its search budget.
 
-    The first five fields define the score. The search reports the lowest shell score it finds
-    among the allowed anchors. The field discard_overlays controls what the result retains.
+    The first five fields define the score. Each searched direction scores the lowest shell score
+    it finds among the anchors of its source crystal, and the result reports the highest of these
+    direction scores. The field discard_overlays controls what the result retains.
     The remaining fields set the search budget and random seed.
 
     Attributes:
         packing_shell_size: The number of molecules in each shell, the anchor included.
         rmsd_cap: The RMSD in Å beyond which a molecule counts as unmatched. It is also the
             highest possible score.
-        direction: Which crystal's shells the search places in the other. "both" searches both
-            under one budget, while "a_to_b" and "b_to_a" search only one.
+        direction: Which crystal's shells the search places in the other. "both" searches each
+            direction under its own budget and reports the worse, so that a crystal scores close
+            to another only if each one's packing appears in the other. "a_to_b" and "b_to_a"
+            search only one.
         allow_inversion: Whether the search may use improper rotations, so that a packing can match
             its mirror image.
         ignore_hydrogen_positions: Whether to drop hydrogen and deuterium atoms before comparing.
@@ -39,20 +42,22 @@ class Settings:
         seed_num_triangle: The number of seeds per shell that match triangles of neighbours.
         seed_prefilter: The number of seeds per shell that survive a quick prescore. Zero
             keeps every seed. Under a cap on the descents, each shell keeps at least
-            ceil(outer_max_iters / shells) seeds, where shells counts the shells of both
-            directions.
+            ceil(outer_max_iters / shells) seeds, where shells counts the shells of its
+            direction.
         seed_prefilter_iters: The number of coarse ICP steps in the prescore.
         seed_refine_iters: The number of semi-coarse ICP steps that refine each surviving seed.
         seed_refine_min_wl: The block size below which atoms of one WL class are matched one by one
             rather than as a block.
         pose_dedup_angle: The rotation in degrees below which two poses count as duplicates.
         pose_dedup_trans: The translation in Å below which two poses count as duplicates.
-        outer_max_iters: The total number of fine descents across all shells. Zero removes the cap.
-        outer_patience: The number of descents without improvement after which the search stops.
-            Zero turns this stop off.
-        probe_exhaustiveness: The number of seeds and descents in a quick first round. The search
-            ends there if every molecule of a shell matches within 1 Å. Otherwise the full search
-            runs, and the better of the two rounds is the score. Zero skips this round.
+        outer_max_iters: The total number of fine descents across the shells of one direction.
+            Zero removes the cap.
+        outer_patience: The number of descents without improvement after which the search of a
+            direction stops. Zero turns this stop off.
+        probe_exhaustiveness: The number of seeds and descents in a quick first round of each
+            direction. A direction ends there if every molecule of a shell matches within 1 Å.
+            Otherwise the full search runs, and the better of the two rounds is the direction's
+            score. Zero skips this round.
         descent_iters: The number of ICP steps in each fine descent.
         descent_candcap: The number of target copies that each molecule considers in a fine
             descent. Zero keeps every copy in range.
@@ -69,19 +74,19 @@ class Settings:
     ignore_hydrogen_positions: bool = True
     discard_overlays: bool = False
 
-    seed_num_rand: int = 384
+    seed_num_rand: int = 320
     seed_num_wl: int = 16
-    seed_num_triangle: int = 4
-    seed_prefilter: int = 96
-    seed_prefilter_iters: int = 1
-    seed_refine_iters: int = 2
-    seed_refine_min_wl: int = 7
+    seed_num_triangle: int = 8
+    seed_prefilter: int = 24
+    seed_prefilter_iters: int = 2
+    seed_refine_iters: int = 6
+    seed_refine_min_wl: int = 4
     pose_dedup_angle: float = 1.0
     pose_dedup_trans: float = 0.1
-    outer_max_iters: int = 96
-    outer_patience: int = 48
+    outer_max_iters: int = 256
+    outer_patience: int = 32
     probe_exhaustiveness: int = 6
-    descent_iters: int = 8
+    descent_iters: int = 17
     descent_candcap: int = 4
     iso_vf2_node_cap: int = 1_000_000
     iso_vf2_aut_cap: int = 1024
@@ -209,7 +214,8 @@ class Overlay(ReadOnlyArrays):
     when ignore_hydrogen_positions is set, as it is by default.
 
     Attributes:
-        shell_from: The crystal, "a" or "b", whose shell was placed in the other.
+        shell_from: The crystal, "a" or "b", whose shell was placed in the other. When both
+            directions are searched, it names the direction with the worse score.
         rotation: The matrix R, with shape (3, 3), such that x_target = R x_shell + t, where
             x_shell is in the frame of the shell's Structure.
         translation: The vector t in Å, with shape (3,).
@@ -399,7 +405,8 @@ def compare(
 ) -> Comparison:
     """Compare the packing of two crystals.
 
-    The search places molecular shells according to settings.direction and keeps the best fit.
+    The search places molecular shells according to settings.direction. Each direction keeps its
+    best fit and the result reports the worse direction.
     If a crystal cannot be compared, the result has ok set to False and error gives the reason.
 
     Args:
@@ -424,7 +431,8 @@ def compare_environments(
 
     Build both with the settings passed here. An environment keeps whether hydrogen was removed
     (ignore_hydrogen_positions) and the caps on its automorphism search (iso_vf2_aut_cap and
-    iso_vf2_node_cap). Pass one environment for both sides to skip the reverse search. The
+    iso_vf2_node_cap). Pass one environment for both sides to skip the reverse search, which
+    would repeat the forward one. The
     structures only label the result.
     """
 
