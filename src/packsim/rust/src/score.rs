@@ -1315,9 +1315,9 @@ fn resolve_best(
 
 pub type Unmatched = [Vec<usize>; 2];
 
-/// Search the anchor shells allowed by the direction setting. The probe uses base WL poses
-/// and any enabled triangle seeds. If every molecular RMSD is below 1 Å, return its overlay.
-/// Otherwise, run the full search and keep the better result.
+/// Return the best shell fit in the requested direction. When searching both directions, keep
+/// the worse fit so that a low score requires a good fit in each. Each direction has its own
+/// search budget.
 pub fn similarity(
     env_a: &Environment,
     env_b: &Environment,
@@ -1332,103 +1332,123 @@ pub fn similarity(
         IsoClasses::build(env_a, env_b, settings.iso_vf2_node_cap)
     );
     let unmatched = [classes.unmatched(true), classes.unmatched(false)];
-    let mut probed = None;
-    if settings.probe_exhaustiveness > 0 {
-        let probe = Settings {
-            n_random: 0,
-            seed_num_wl: 0,
-            seed_prefilter: settings.probe_exhaustiveness,
-            outer_max_iters: settings.probe_exhaustiveness,
-            ..settings.clone()
-        };
-        let hit = search(env_a, env_b, &classes, &probe, skip_reverse, parallel)?;
-        if hit.assignment.match_rmsds.iter().all(|&g| g < 1.0) {
-            return Ok((hit, unmatched));
-        }
-        probed = Some(hit);
-    }
-    let full = search(env_a, env_b, &classes, settings, skip_reverse, parallel)?;
-    let hit = match probed {
-        Some(hit) => keep_better(hit, full),
-        None => full,
+
+    let forward = || directed(env_a, env_b, &classes, settings, true, parallel);
+    let reverse = || directed(env_a, env_b, &classes, settings, false, parallel);
+    let hit = match settings.direction {
+        Direction::AToB => forward()?,
+        Direction::BToA => reverse()?,
+        // A self-comparison would search the same shells twice.
+        Direction::Both if skip_reverse => forward()?,
+        // Only a source with anchors has a shell to place against the other crystal.
+        Direction::Both => match (env_a.anchors.is_empty(), env_b.anchors.is_empty()) {
+            (true, true) => return Err("crystal has no anchors".into()),
+            (false, true) => forward()?,
+            (true, false) => reverse()?,
+            (false, false) => {
+                let (a_to_b, b_to_a) = if parallel {
+                    rayon::join(forward, reverse)
+                } else {
+                    (forward(), reverse())
+                };
+                keep_worse(a_to_b?, b_to_a?)
+            }
+        },
     };
     Ok((hit, unmatched))
 }
 
-fn keep_better(probe: Overlay, full: Overlay) -> Overlay {
-    let tried = full.n_seeds_tried;
-    let mut picked = if better_first(&probe, &full).is_lt() {
-        probe
-    } else {
-        full
+/// Search the anchor shells of one direction. The probe uses base WL poses and any enabled
+/// triangle seeds. If every molecular RMSD is below 1 Å, return its overlay. Otherwise, run the
+/// full search and keep the better result.
+fn directed(
+    env_a: &Environment,
+    env_b: &Environment,
+    classes: &IsoClasses,
+    settings: &Settings,
+    forward: bool,
+    parallel: bool,
+) -> Result<Overlay, String> {
+    let search_with =
+        |settings: &Settings| search(env_a, env_b, classes, settings, forward, parallel);
+    if settings.probe_exhaustiveness == 0 {
+        return search_with(settings);
+    }
+
+    let probe_settings = Settings {
+        n_random: 0,
+        seed_num_wl: 0,
+        seed_prefilter: settings.probe_exhaustiveness,
+        outer_max_iters: settings.probe_exhaustiveness,
+        ..settings.clone()
     };
-    picked.n_seeds_tried = tried;
-    picked
+    let probe = search_with(&probe_settings)?;
+    if probe.assignment.match_rmsds.iter().all(|&rmsd| rmsd < 1.0) {
+        return Ok(probe);
+    }
+    Ok(keep_better(probe, search_with(settings)?))
 }
 
-/// Algorithm 1 of the paper. Each job overlays one anchor shell against the other crystal.
-/// Prescore only seed pools that exceed the per-job limit. Refine the survivors, rank them
-/// together and descend them within budget. Resolve selected descents to graph isomorphisms
-/// before choosing the score.
+fn keep_better(probe: Overlay, full: Overlay) -> Overlay {
+    if better_first(&probe, &full).is_lt() {
+        Overlay {
+            n_seeds_tried: full.n_seeds_tried,
+            ..probe
+        }
+    } else {
+        full
+    }
+}
+
+/// Equal scores favour fewer matched molecules. An exact tie favours A to B.
+fn keep_worse(a_to_b: Overlay, b_to_a: Overlay) -> Overlay {
+    let n_seeds_tried = a_to_b.n_seeds_tried + b_to_a.n_seeds_tried;
+    let worse = if better_first(&a_to_b, &b_to_a).is_lt() {
+        b_to_a
+    } else {
+        a_to_b
+    };
+    Overlay {
+        n_seeds_tried,
+        ..worse
+    }
+}
+
+/// Algorithm 1 of the paper. Each job overlays one anchor shell of the source crystal, a if
+/// forward and b otherwise, against the other crystal. Prescore only seed pools that exceed the
+/// per-job limit. Refine the survivors, rank them together and descend them within budget.
+/// Resolve selected descents to graph isomorphisms before choosing the score.
 fn search(
     env_a: &Environment,
     env_b: &Environment,
     classes: &IsoClasses,
     settings: &Settings,
-    skip_reverse: bool,
+    forward: bool,
     parallel: bool,
 ) -> Result<Overlay, String> {
-    // With one environment on both sides, the reverse search would repeat the forward one.
-    let forward = settings.direction != Direction::BToA;
-    let reverse = settings.direction != Direction::AToB && !(skip_reverse && forward);
-    let mut jobs: Vec<(bool, usize)> = Vec::new();
-    if forward {
-        jobs.extend(
-            env_a
-                .searched_anchors(settings.m)?
-                .into_iter()
-                .map(|a| (true, a)),
-        );
-    }
-    if reverse {
-        jobs.extend(
-            env_b
-                .searched_anchors(settings.m)?
-                .into_iter()
-                .map(|a| (false, a)),
-        );
-    }
-    if jobs.is_empty() {
+    let (src, tgt) = if forward {
+        (env_a, env_b)
+    } else {
+        (env_b, env_a)
+    };
+    let anchors = src.searched_anchors(settings.m)?;
+    if anchors.is_empty() {
         return Err("crystal has no anchors".into());
     }
 
-    let copies_ab = classes.copies(true, false);
-    let copies_ba = classes.copies(false, true);
-    let k = settings.seed_refine_min_wl;
-    let moments = (
-        SemiCoarseMoments::new(env_a, env_b, k),
-        SemiCoarseMoments::new(env_b, env_a, k),
-    );
-
-    let shell = |&(forward, anchor): &(bool, usize)| {
-        let src = if forward { env_a } else { env_b };
-        timed!(profile::PAIR_SHELLS, src.shell(anchor, settings.m))
-    };
+    let copies = classes.copies(forward, !forward);
+    let moments = SemiCoarseMoments::new(src, tgt, settings.seed_refine_min_wl);
+    let shell = |&anchor: &usize| timed!(profile::PAIR_SHELLS, src.shell(anchor, settings.m));
     let shells: Vec<Arc<Vec<ShellMol>>> = if parallel {
-        jobs.par_iter().map(shell).collect::<Result<_, _>>()?
+        anchors.par_iter().map(shell).collect::<Result<_, _>>()?
     } else {
-        jobs.iter().map(shell).collect::<Result<_, _>>()?
+        anchors.iter().map(shell).collect::<Result<_, _>>()?
     };
-    let mut tasks = Vec::new();
-    for (&(forward, anchor), shell) in jobs.iter().zip(shells) {
-        let (src, tgt) = if forward {
-            (env_a, env_b)
-        } else {
-            (env_b, env_a)
-        };
-        let copies: &[Vec<usize>] = if forward { &copies_ab } else { &copies_ba };
-        tasks.push(Task::new(anchor, forward, src, tgt, copies, shell));
-    }
+    let tasks: Vec<Task<'_>> = anchors
+        .into_iter()
+        .zip(shells)
+        .map(|(anchor, shell)| Task::new(anchor, forward, src, tgt, &copies, shell))
+        .collect();
 
     let prefilter = if settings.seed_prefilter == 0 {
         0
@@ -1487,8 +1507,7 @@ fn search(
     let refine = |slot: &mut Slot, &(_, task_index, r, t): &(f64, usize, M3, V3)| {
         let task = &tasks[task_index];
         let workspace = workspace_for(slot, task_index, task.shell.len());
-        let model = if task.forward { &moments.0 } else { &moments.1 };
-        let (score, r, t) = coarse::semi_coarse_refine(r, t, task, settings, model, workspace);
+        let (score, r, t) = coarse::semi_coarse_refine(r, t, task, settings, &moments, workspace);
         (score, task_index, r, t)
     };
 
@@ -1690,7 +1709,7 @@ fn search(
     let resolve = |overlay: &Overlay| {
         let task = tasks
             .iter()
-            .find(|task| task.forward == overlay.forward && task.anchor == overlay.anchor)
+            .find(|task| task.anchor == overlay.anchor)
             .expect("every candidate comes from a task");
         resolve::resolve_isomorphisms(overlay, task, settings, classes, parallel)
     };
@@ -1768,6 +1787,38 @@ mod tests {
         );
         assert_eq!(keep_better(overlay(1.5, 6, 0), full.clone()).anchor, 0);
         assert_eq!(keep_better(overlay(1.5, 5, 0), full).anchor, 1);
+    }
+
+    #[test]
+    fn the_worse_direction_is_kept_with_the_descents_of_both() {
+        // Bug caught: the better direction kept, or the descents of one direction dropped.
+        let forward = |rmsd, nmatched| Overlay {
+            n_seeds_tried: 11,
+            ..overlay(rmsd, nmatched, 0)
+        };
+        let reverse = || Overlay {
+            forward: false,
+            n_seeds_tried: 7,
+            ..overlay(1.5, 5, 0)
+        };
+        let picked = keep_worse(forward(1.25, 3), reverse());
+        assert_eq!(
+            (picked.forward, picked.rmsd, picked.n_seeds_tried),
+            (false, 1.5, 18)
+        );
+        let picked = keep_worse(forward(2.0, 5), reverse());
+        assert_eq!(
+            (picked.forward, picked.rmsd, picked.n_seeds_tried),
+            (true, 2.0, 18)
+        );
+        assert!(
+            !keep_worse(forward(1.5, 6), reverse()).forward,
+            "equal scores favour fewer matched molecules"
+        );
+        assert!(
+            keep_worse(forward(1.5, 5), reverse()).forward,
+            "an exact tie favours A to B"
+        );
     }
 
     /// An unresolved candidate: its WL map breaks a bond, and resolution would give it `resolved`.
