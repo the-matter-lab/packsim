@@ -60,7 +60,7 @@ To explore the rest of the API (batch comparisons, settings, array inputs, bonds
 
 ## Experiments & Citation
 
-Tests, benchmarks, and paper code live in [LukaMucko/packsim-experiments](https://github.com/LukaMucko/packsim-experiments).
+Tests, benchmarks, and paper code live in [the-matter-lab/packsim-experiments](https://github.com/the-matter-lab/packsim-experiments).
 
 ```bibtex
 @misc{packsim,
