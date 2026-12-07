@@ -102,13 +102,13 @@ results = packsim.compare_batch(structures, pairs, settings=settings, workers=-1
 | `r.a`, `r.b` | `Structure` | Input structures compared as `a` and `b`. |
 | `r.settings` | `Settings` | Settings that produced the result. |
 | `r.rmsd` | `float` | Capped shell RMSD in `[0, settings.rmsd_cap]` (Å); `nan` when `not r.ok`. |
-| `r.match_rmsds` | `np.ndarray` | Per-molecule RMSD in the winning shell, anchor first, shape `(m,)`; `inf` where unmatched. Empty array on error. |
+| `r.match_rmsds` | `np.ndarray` | Per-molecule RMSD in the shell that gave the score, anchor first, shape `(m,)`; `inf` where a molecule has no isomorphic partner. Empty array on error. |
 | `r.nmatched(cutoff=1.0)` | `int` | Count of shell molecules with `match_rmsds < cutoff` (Å; requires `0 < cutoff <= settings.rmsd_cap`). Raises `ValueError` if `not r.ok`. |
 | `r.unmatched_a`, `r.unmatched_b` | `tuple[int, ...] \| None` | Atom row indices in `a` / `b` (among compared atoms) whose molecule has no isomorphic counterpart in the other crystal; `None` if `not r.ok`. |
 | `r.overlay()` | `Overlay` | Rebuilds the winning superposition on demand. Raises `ValueError` if `not r.ok`, `settings.discard_overlays` is `True`, or `r` was unpickled. |
 
 `Overlay` attributes & properties:
-- `ov.shell_from`: `"a"` or `"b"` — which crystal's anchor shell was placed into the other (target) crystal.
+- `ov.shell_from`: `"a"` or `"b"` — which crystal's anchor shell was placed into the other (target) crystal. With `direction="both"` it names the direction whose (worse) score is reported, so `compare(a, b)` and `compare(b, a)` give the same overlay with `shell_from` swapped.
 - `ov.rotation`: `(3, 3)` `float64` matrix `R` such that `x_target = R @ x_shell + t` (or `x_shell @ R.T + t` for row vectors), with `x_shell` in the shell `Structure`'s Cartesian frame.
 - `ov.translation`: `(3,)` `float64` vector `t` in Å.
 - `ov.improper`: `bool` (`det(R) < 0`; only `True` when `allow_inversion=True`).
@@ -140,7 +140,7 @@ if r.ok:
 |---|---|---|
 | `packing_shell_size` | `15` | Molecules per shell `m` (`1..1000`). |
 | `rmsd_cap` | `10.0` | Per-molecule RMSD cap λ (Å, `>= 1e-4`); unmatched molecules contribute `rmsd_cap²` per atom. |
-| `direction` | `"both"` | `"both"` (search shells of `a` in `b` and `b` in `a` under one budget), `"a_to_b"`, or `"b_to_a"`. |
+| `direction` | `"both"` | `"both"` (search shells of `a` in `b` and `b` in `a`, each with its own budget, and report the worse), `"a_to_b"`, or `"b_to_a"`. |
 | `allow_inversion` | `False` | Allow improper rotations (matches enantiomorphic / mirror-image packings). |
 | `ignore_hydrogen_positions` | `True` | Strip `H` and `D` before bond perception, weighting, and alignment. |
 | `discard_overlays` | `False` | Drop the native handle needed by `Comparison.overlay()` to save memory; leaves scores unchanged. |
@@ -149,18 +149,18 @@ if r.ok:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `probe_exhaustiveness` | `6` | Seeds and descents in a fast first round; exits early if every molecule in a shell matches within `1 Å`. `0` disables probe. |
-| `outer_max_iters` | `96` | Total fine descents across all shells (`0` = unlimited). |
-| `outer_patience` | `48` | Non-improving descents before stopping (`0` = off). |
-| `descent_iters` | `8` | Fine ICP iterations per descent (min `1`). |
+| `probe_exhaustiveness` | `6` | Seeds and descents in a fast first round of each direction; exits early if every molecule in a shell matches within `1 Å`. `0` disables probe. |
+| `outer_max_iters` | `256` | Total fine descents across the shells of one direction (`0` = unlimited). |
+| `outer_patience` | `32` | Non-improving descents before a direction stops (`0` = off). |
+| `descent_iters` | `17` | Fine ICP iterations per descent (min `1`). |
 | `descent_candcap` | `4` | Max target copies per molecule in fine descent (`0` = all in-range). |
-| `seed_num_rand` | `384` | Random grid rotations per shell. |
+| `seed_num_rand` | `320` | Random grid rotations per shell. |
 | `seed_num_wl` | `16` | WL correspondence search restarts per target copy (`0` = base only). |
-| `seed_num_triangle` | `4` | Neighbour-triangle geometric seeds per shell (`0` = off). |
-| `seed_prefilter` | `96` | Seeds per shell surviving prescore (`0` = all; under `outer_max_iters`, keeps at least `ceil(outer_max_iters / shells)`). |
-| `seed_prefilter_iters` | `1` | Coarse ICP steps in prescore (`0` = raw score). |
-| `seed_refine_iters` | `2` | Semi-coarse ICP steps before ranking seeds (`0` = off). |
-| `seed_refine_min_wl` | `7` | Resolve same-WL atom blocks smaller than this; collapse larger ones. |
+| `seed_num_triangle` | `8` | Neighbour-triangle geometric seeds per shell (`0` = off). |
+| `seed_prefilter` | `24` | Seeds per shell surviving prescore (`0` = all; under `outer_max_iters`, keeps at least `ceil(outer_max_iters / shells)`). |
+| `seed_prefilter_iters` | `2` | Coarse ICP steps in prescore (`0` = raw score). |
+| `seed_refine_iters` | `6` | Semi-coarse ICP steps before ranking seeds (`0` = off). |
+| `seed_refine_min_wl` | `4` | Resolve same-WL atom blocks smaller than this; collapse larger ones. |
 | `pose_dedup_angle` | `1.0` | Rotation dedup threshold (degrees). |
 | `pose_dedup_trans` | `0.1` | Translation dedup threshold modulo lattice (Å). |
 | `iso_vf2_node_cap` | `1_000_000` | Per-search VF2 node budget guarding runaway on symmetric graphs (min `1`). |
@@ -177,7 +177,7 @@ if r.ok:
 - Scores with `direction="both"` are symmetric: `compare(a, b)` matches `compare(b, a)` (modulo floating-point tie breaks). Compare each unordered pair once.
 
 **`direction`, $Z' > 1$, and multicomponent crystals.**
-- PackSim reports the lowest shell score among the searched anchor shells (`direction="both"` searches both crystals' anchors; `"a_to_b"` places only `a`'s shells in `b`; `"b_to_a"` places only `b`'s shells in `a`).
+- Each searched direction scores the lowest shell score among its source crystal's anchor shells. `direction="both"` searches both directions, each with its own budget, and reports the worse (higher) of the two scores. `"a_to_b"` places only `a`'s shells in `b`, and `"b_to_a"` places only `b`'s shells in `a`.
 - In $Z' > 1$ structures, cocrystals, or solvates, a single shared local environment (e.g., a solvent shell) can produce a low RMSD even when other components differ. Check `r.unmatched_a` / `r.unmatched_b` (non-empty means a crystal has molecules with no isomorphic counterpart in the other) and inspect `r.overlay().pairs` to confirm which components aligned.
 
 **Canonical cell invariance.**
@@ -217,8 +217,10 @@ if r.ok:
 
 **Runtime profile.**
 - There is no per-pair timeout; `outer_max_iters` and `iso_vf2_node_cap` bound runtime.
-- True matches usually exit early in the probe (~6 seeds). Non-matches spend the full `outer_max_iters` (96) descents and dominate screening wall time.
-- Cost scales ~3× from `m=15` to `m=30`, and increases with molecule size and number of symmetry-independent molecules. Screen at `m=15` and confirm hits at `m=30`.
+- True matches usually exit early in the probe (`probe_exhaustiveness` = 6 seeds per direction) once every shell molecule matches within 1 Å. Every other pair runs the full search in each direction, up to `outer_max_iters` (256) descents, stopping after `outer_patience` (32) descents without improvement. These pairs dominate screening wall time.
+- Pairs of different molecular graphs have no isomorphic counterparts and return `rmsd_cap` in about a millisecond.
+- Measured on 1,000 CSD within-family and generated pairs on one AMD EPYC thread, latency per pair at `m=15` is 9 ms at the median, 14 ms on average and 40 ms at p95. At `m=30` the median is 16 ms and the mean 24 ms. `workers=8` on a single pair cuts the `m=15` median to 3 ms. At the mean, 1M pairs at `m=15` take ~4 CPU-hours.
+- Cost grows ~2× from `m=15` to `m=30`, and increases with molecule size and number of symmetry-independent molecules. Screen at `m=15` and confirm hits at `m=30`.
 
 ---
 
