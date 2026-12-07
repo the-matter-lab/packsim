@@ -102,13 +102,13 @@ results = packsim.compare_batch(structures, pairs, settings=settings, workers=-1
 | `r.a`, `r.b` | `Structure` | Input structures compared as `a` and `b`. |
 | `r.settings` | `Settings` | Settings that produced the result. |
 | `r.rmsd` | `float` | Capped shell RMSD in `[0, settings.rmsd_cap]` (Å); `nan` when `not r.ok`. |
-| `r.match_rmsds` | `np.ndarray` | Per-molecule RMSD in the shell that gave the score, anchor first, shape `(m,)`; `inf` where a molecule has no isomorphic partner. Empty array on error. |
+| `r.match_rmsds` | `np.ndarray` | Per-molecule RMSD in the winning shell, anchor first, shape `(m,)`; `inf` where unmatched. Empty array on error. |
 | `r.nmatched(cutoff=1.0)` | `int` | Count of shell molecules with `match_rmsds < cutoff` (Å; requires `0 < cutoff <= settings.rmsd_cap`). Raises `ValueError` if `not r.ok`. |
 | `r.unmatched_a`, `r.unmatched_b` | `tuple[int, ...] \| None` | Atom row indices in `a` / `b` (among compared atoms) whose molecule has no isomorphic counterpart in the other crystal; `None` if `not r.ok`. |
 | `r.overlay()` | `Overlay` | Rebuilds the winning superposition on demand. Raises `ValueError` if `not r.ok`, `settings.discard_overlays` is `True`, or `r` was unpickled. |
 
 `Overlay` attributes & properties:
-- `ov.shell_from`: `"a"` or `"b"` — which crystal's anchor shell was placed into the other (target) crystal. With `direction="both"` it names the direction whose (worse) score is reported, so `compare(a, b)` and `compare(b, a)` give the same overlay with `shell_from` swapped.
+- `ov.shell_from`: `"a"` or `"b"` — which crystal's anchor shell was placed into the other (target) crystal.
 - `ov.rotation`: `(3, 3)` `float64` matrix `R` such that `x_target = R @ x_shell + t` (or `x_shell @ R.T + t` for row vectors), with `x_shell` in the shell `Structure`'s Cartesian frame.
 - `ov.translation`: `(3,)` `float64` vector `t` in Å.
 - `ov.improper`: `bool` (`det(R) < 0`; only `True` when `allow_inversion=True`).
@@ -217,10 +217,8 @@ if r.ok:
 
 **Runtime profile.**
 - There is no per-pair timeout; `outer_max_iters` and `iso_vf2_node_cap` bound runtime.
-- True matches usually exit early in the probe (`probe_exhaustiveness` = 6 seeds per direction) once every shell molecule matches within 1 Å. Every other pair runs the full search in each direction, up to `outer_max_iters` (256) descents, stopping after `outer_patience` (32) descents without improvement. These pairs dominate screening wall time.
-- Pairs of different molecular graphs have no isomorphic counterparts and return `rmsd_cap` in about a millisecond.
-- Measured on 1,000 CSD within-family and generated pairs on one AMD EPYC thread, latency per pair at `m=15` is 9 ms at the median, 14 ms on average and 40 ms at p95. At `m=30` the median is 16 ms and the mean 24 ms. `workers=8` on a single pair cuts the `m=15` median to 3 ms. At the mean, 1M pairs at `m=15` take ~4 CPU-hours.
-- Cost grows ~2× from `m=15` to `m=30`, and increases with molecule size and number of symmetry-independent molecules. Screen at `m=15` and confirm hits at `m=30`.
+- True matches usually exit early in the probe (~6 seeds per direction). Non-matches spend the full `outer_max_iters` (256) descents in each direction and dominate screening wall time.
+- Cost scales ~3× from `m=15` to `m=30`, and increases with molecule size and number of symmetry-independent molecules. Screen at `m=15` and confirm hits at `m=30`.
 
 ---
 
