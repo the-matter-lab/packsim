@@ -272,7 +272,7 @@ class Comparison(ReadOnlyArrays):
         names = f"a={self.a.identifier!r}, b={self.b.identifier!r}"
         if not self.ok:
             return f"Comparison({names}, error={self.error!r})"
-        matched = f"{int(np.isfinite(self.match_rmsds).sum())}/{len(self.match_rmsds)}"
+        matched = f"{self.nmatched()}/{len(self.match_rmsds)}"
         return f"Comparison({names}, rmsd={self.rmsd:.4g}, matched={matched})"
 
     def __getstate__(self) -> dict[str, Any]:
@@ -298,7 +298,7 @@ class Comparison(ReadOnlyArrays):
             raise ValueError(
                 f"cutoff must be positive and at most rmsd_cap = {cap}, not {cutoff}"
             )
-        return np.count_nonzero(self.match_rmsds < cutoff)
+        return int(np.count_nonzero(self.match_rmsds < cutoff))
 
     def overlay(self) -> Overlay:
         """Rebuild the superposition that gave the score.
