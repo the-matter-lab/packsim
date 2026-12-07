@@ -1,8 +1,18 @@
-# PackSim — Fast, open-source crystal alignment
+<div align="center">
 
-![PackSim overview](https://raw.githubusercontent.com/the-matter-lab/packsim/main/docs/overview.png)
+# PackSim
 
-PackSim aligns molecular packing shells between two crystals with a single rigid-body motion and reports a truncated, isomorphism-preserving RMSD alongside the number of matched molecules. It is ~11× faster than COMPACK on a single thread, and batch comparisons parallelize across all available cores.
+**Fast and open crystal alignment.**
+
+[![PyPI](https://img.shields.io/pypi/v/packsim-crystal)](https://pypi.org/project/packsim-crystal/)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/packsim-crystal/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/the-matter-lab/packsim/blob/main/LICENSE)
+
+<img src="https://raw.githubusercontent.com/the-matter-lab/packsim/main/docs/overview.png" width="800" alt="PackSim aligns the packing shell of crystal A with crystal B through seed generation, centroid, group and atom alignment and isomorphism resolution, and returns an overlay with per-molecule RMSDs">
+
+</div>
+
+PackSim aligns molecular packing shells between two crystals with a single rigid-body motion and reports a truncated, isomorphism-preserving RMSD alongside the number of matched molecules. It is ~15× faster than COMPACK at the median on a single thread, and batch comparisons parallelize across all available cores.
 
 ## Install
 
@@ -44,7 +54,7 @@ To explore the rest of the API (batch comparisons, settings, array inputs, bonds
 | Ritonavir (`YIGPIO04` vs `YIGPIO06`) | Sulfathiazole (`SUTHAZ` vs `SUTHAZ02`) | Tolfenamic acid (`KAXXAI02` vs `KAXXAI03`) |
 |---|---|---|
 | ![Ritonavir overlay](https://raw.githubusercontent.com/the-matter-lab/packsim/main/docs/overlay_ritonavir.png) | ![Sulfathiazole overlay](https://raw.githubusercontent.com/the-matter-lab/packsim/main/docs/overlay_sulfathiazole.png) | ![Tolfenamic acid overlay](https://raw.githubusercontent.com/the-matter-lab/packsim/main/docs/overlay_tolfenamic.png) |
-| 8/15 matched · 0.79 Å | 14/15 matched · 0.81 Å | 12/15 matched · 1.49 Å |
+| 8/15 matched · 0.79 Å | 14/15 matched · 0.81 Å | 10/15 matched · 1.68 Å |
 
 *15-molecule shell overlays: green is the first crystal, blue is the second, and red marks first-crystal molecules with RMSD ≥ 1 Å.*
 
